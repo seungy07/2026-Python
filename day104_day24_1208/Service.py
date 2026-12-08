@@ -3,7 +3,7 @@ import onnxruntime as ort # ONNX Runtime
 import numpy as np
 
 ### 2) ONNX 모델(임베딩) 로드 , 토큰나이즈 모델 로드 
-session = ort.InferenceSession( "model.onnx")
+session = ort.InferenceSession( "./day104_day24_1208/model.onnx")
 # pip install  langchain_text_splitters, transformers 설치
 from transformers import AutoTokenizer
 from langchain_text_splitters import RecursiveCharacterTextSplitter
@@ -33,13 +33,90 @@ def get_embedding( chunks ):
 
 # 0-2) 벡터 DB 연동, pip install psycopg2-binary pgvector 
 import psycopg2
+from pgvector.psycopg2 import register_vector
+DB_CONFIG = {'host':'127.0.0.1', 'port':5432, 'dbname':'mydb', 'user':'root', 'password':'1234'}
 
 
 # 1) 원문 -> 벡터 저장 서비스
 def ingest_doc(content):
-    
     chunks = splitter.split_text( content )    # 1. 청킹
-    # 3. 임베딩
     vectors = get_embedding(chunks) # 2.토큰나이즈/임베딩/평균풀링
+    
+    # 3. 벡터 DB연동
+    conn = psycopg2.connect(**DB_CONFIG)
+    register_vector(conn) 
 
-    # 4. 평균풀링
+    # 4. SQL 작성 
+    # # DAO: 연결Conn -> 조작Prepare -> 결과ResultSet
+    # py: 연결Conn -> 조작Cursor
+    with conn.cursor() as cur:
+          # cur.executemany( SQL, [ (값,값), (값,값)] )  ,  #  cur.executemany ( SQL, (값))
+          cur.executemany( "insert into rag_chunks(chunk_no, content, embedding) values( %s, %s, %s)",
+                          [ (i+1, chunks[i],vectors[i] ) for i in range(len(chunks))])
+    
+    conn.commit() # SQL 완료
+    
+    # 5. 벡터 DB 연결 종료
+    conn.close()
+    return {"저장건수": len(chunks)}
+
+
+# 2) 유사도 조회
+def search_chunks( contents ):
+    # 0. 질문은 하나라서 2차원 리스트 전달하고 1차원 받는다
+    vector = get_embedding( [contents] )[0] # 임베딩  (청킹 x)
+
+    # 1. DB 연동
+    conn = psycopg2.connect( **DB_CONFIG )
+    register_vector(conn)
+    
+    # 2. SQL 조작 <--> Prepared
+    with conn.cursor() as cur:
+        # cur.execute( SQL, (값))
+        # 기존임베딩 <=> 비교임베딩  유사도 기호, 1:높은 0:낮음
+        cur.execute(
+            """
+            select chunk_no, content, 1 - (embedding <=> %s)
+            from rag_chunks order by embedding <=> %s limit 3
+            """, (vector, vector)
+        )
+    # 3. SQL 결과 <--> ResultSet
+        rows = cur.fetchall()
+    conn.close()
+
+    # 4. 반환  # 조회된 레코드들을 리스트내포로 딕셔너리 리스트
+    # row[0] : 현재 반복중인 레코드들의 첫번째 열, row[1]: 두번째열 ...
+    return [{'청크번호':row[0], '원문':row[1], '유사도':row[2] } for row in rows ]
+
+  
+# 3) LLM API 호출하여 RAG 
+# 제미나이 모델 API 설치, pip install langchain_google_genai
+from langchain_google_genai import ChatGoogleGenerativeAI
+# 3-1) 키 발급(강의자료 참고)
+GEMINI_API_KEY = "" # 키는 없앰 
+# 3-2) 모델 설정
+LLM = ChatGoogleGenerativeAI(
+    model="gemini-3.5-flash-lite",
+    google_api_key=GEMINI_API_KEY,
+    temperature = 0.0 # AI 창의성 억제 (외부 자료 참고 x) 내부자료만 참고
+    
+)
+# 3-3) RAG 서비스
+def rag_gemini(contents):
+    results = search_chunks(contents) # 1.LLM 참고할 유사한 청크 찾기
+    # 2. 청크 자료 정리 - 유사도, 원문, 출처 포함하면 좋다
+    content_text = ""
+    for r in results:
+         content_text += f"-[청크:{r['청크번호']} 유사도:{r['유사도']} 원문:{r['원문']} ]\n"
+
+    # 3. 프롬프트 작성
+    prompt_text = f"""아래 [참고 문서] 만을 근거로 사용자의 [질문]에 정확하게 답변한다.
+    참고 문서에 없는 내용은 추측하지 말고 '제공된 문서에서 관련 정보를 찾을 수 없습니다.'라고 답변한다.
+    [참고 문서] {content_text}
+    [질문] {contents}
+    """
+
+    # 4. LLM 실행, LLM.invoke(프롬프트)   
+    response = LLM.invoke( prompt_text ) # 실행
+    answer = response.content[0]['text'] # LLM 결과, response.content
+    return {'질문':contents, '답변':answer, '참고문서':results}
