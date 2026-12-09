@@ -2,6 +2,7 @@
 import onnxruntime as ort # ONNX Runtime
 import numpy as np
 
+
 ### 2) ONNX 모델(임베딩) 로드 , 토큰나이즈 모델 로드 
 session = ort.InferenceSession( "./day104_day24_1208/model.onnx")
 # pip install  langchain_text_splitters, transformers 설치
@@ -11,6 +12,7 @@ tokenizer =  AutoTokenizer.from_pretrained('jhgan/ko-sroberta-multitask') # 임�
 splitter = RecursiveCharacterTextSplitter(
     chunk_size=150 , chunk_overlap=25, separators=['\n\n','\n','.',' ','']
 )
+
 
 # 0) 토큰나이즈 / 임베딩
 def get_embedding( chunks ):
@@ -98,9 +100,10 @@ GEMINI_API_KEY = "" # 키는 없앰
 LLM = ChatGoogleGenerativeAI(
     model="gemini-3.5-flash-lite",
     google_api_key=GEMINI_API_KEY,
-    temperature = 0.0 # AI 창의성 억제 (외부 자료 참고 x) 내부자료만 참고
-    
-)
+    temperature = 0.0 # AI 창의성 억제 (외부 자료 참고 x) 내부자료만 참고    
+) # LLM 로컬로 변경시 변경
+
+
 # 3-3) RAG 서비스
 def rag_gemini(contents):
     results = search_chunks(contents) # 1.LLM 참고할 유사한 청크 찾기
@@ -120,3 +123,4 @@ def rag_gemini(contents):
     response = LLM.invoke( prompt_text ) # 실행
     answer = response.content[0]['text'] # LLM 결과, response.content
     return {'질문':contents, '답변':answer, '참고문서':results}
+
