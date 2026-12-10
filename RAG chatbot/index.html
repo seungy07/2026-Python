@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>쇼핑몰 정책 챗봇</title>
+
+  <style>
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      background: #f4f7f8;
+      color: #142637;
+      font-family: "Malgun Gothic", sans-serif;
+    }
+
+    main { max-width: 960px; margin: 40px auto; padding: 0 20px; }
+    header p { color: #4b616c; }
+    .panels { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+
+    section {
+      padding: 20px;
+      background: white;
+      border: 1px solid #d6e1e4;
+      border-radius: 12px;
+    }
+
+    h2 { margin-top: 0; }
+    label { display: block; margin-bottom: 8px; }
+
+    textarea {
+      width: 100%;
+      padding: 10px;
+      border: 1px solid #a7bac3;
+      border-radius: 8px;
+      font: inherit;
+      line-height: 1.6;
+      resize: vertical;
+    }
+
+    button {
+      margin-top: 10px;
+      padding: 9px 12px;
+      border: 1px solid #146e65;
+      border-radius: 8px;
+      background: #146e65;
+      color: white;
+      font: inherit;
+      cursor: pointer;
+    }
+
+    button.secondary { background: white; color: #146e65; }
+    button:disabled { opacity: 0.6; cursor: wait; }
+    .status { min-height: 1.5em; color: #4b616c; }
+    #tools { color: #146e65; font-weight: bold; }
+    #answer { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; }
+
+    @media (max-width: 700px) {
+      .panels { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+
+<body>
+  <main>
+    <header>
+      <h1>쇼핑몰 정책 챗봇</h1>
+      <p>정책 자료를 등록하고 교환·반품 조건과 배송비를 질문할 수 있어요.</p>
+    </header>
+
+    <div class="panels">
+      <section>
+        <h2>참고 자료 등록</h2>
+
+        <form id="ingest-form">
+          <label for="document">정책 원문</label>
+          <textarea id="document" rows="8" required></textarea>
+
+          <button type="submit">임베딩하여 저장</button>
+          <button type="button" class="secondary" id="sample-document">
+            예시 자료 넣기
+          </button>
+        </form>
+
+        <p class="status" id="ingest-status" role="status"></p>
+      </section>
+
+      <section>
+        <h2>챗봇에게 질문</h2>
+
+        <form id="agent-form">
+          <label for="question">질문</label>
+          <textarea id="question" rows="4" required></textarea>
+
+          <button type="submit">질문 보내기</button>
+          <button type="button" class="secondary" id="sample-question">
+            두 도구 예시 넣기
+          </button>
+        </form>
+
+        <p class="status" id="agent-status" role="status"></p>
+
+        <div id="result" hidden aria-live="polite">
+          <h3>답변</h3>
+          <p id="answer"></p>
+          <p id="tools"></p>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+
+    // 등록할 자료를 바꾸려면 이 문자열을 수정하면 돼.
+    const sampleDocument =
+      "상품을 받은 날부터 7일 이내에 교환 또는 반품을 신청할 수 있습니다. " +
+      "신청할 때 고객센터에 주문번호와 신청 사유를 알려 주세요. " +
+      "단순 변심 반품의 반송비는 고객이 부담합니다. " +
+      "상품 불량이나 오배송의 반송비는 쇼핑몰이 부담합니다.";
+
+    const sampleQuestion =
+      "문서 검색 도구로 상품을 받은 뒤 반품을 며칠 안에 신청해야 하는지 찾아줘. " +
+      "배송비 계산 도구로 주문 금액 4만 원을 제주로 배송할 때 " +
+      "신규 주문 배송비도 계산해 줘. 두 결과를 구분해서 알려줘.";
+
+    const toolLabels = {
+      search_rag: "문서 검색",
+      shipping_fee: "배송비 계산",
+    };
+
+    $("sample-document").addEventListener("click", () => {
+      $("document").value = sampleDocument;
+    });
+
+    $("sample-question").addEventListener("click", () => {
+      $("question").value = sampleQuestion;
+    });
+
+    // FastAPI가 받는 요청 형식은 { "contents": "입력 내용" }이야.
+    async function postContents(url, contents) {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ contents }),
+      });
+
+      if (!response.ok) {
+        throw new Error(`요청 실패 (HTTP ${response.status})`);
+      }
+
+      return response.json();
+    }
+
+    // 원문 → POST /ingest → 저장된 청크 수 출력
+    $("ingest-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+
+      const contents = $("document").value.trim();
+      const status = $("ingest-status");
+      const button = event.currentTarget.querySelector('button[type="submit"]');
+
+      if (!contents) {
+        status.textContent = "정책 원문을 입력해 주세요.";
+        return;
+      }
+
+      button.disabled = true;
+      status.textContent = "자료를 임베딩하고 있어요…";
+
+      try {
+        const data = await postContents("/ingest", contents);
+        status.textContent = `청크 ${data["저장건수"]}건을 저장했어요.`;
+      } catch (error) {
+        status.textContent = `${error.message}. FastAPI 터미널 로그를 확인해 주세요.`;
+      } finally {
+        button.disabled = false;
+      }
+    });
+
+    // 질문 → POST /agent → 답변과 실행한 도구 출력
+    $("agent-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+
+      const contents = $("question").value.trim();
+      const status = $("agent-status");
+      const button = event.currentTarget.querySelector('button[type="submit"]');
+
+      if (!contents) {
+        status.textContent = "질문을 입력해 주세요.";
+        return;
+      }
+
+      button.disabled = true;
+      $("result").hidden = true;
+      status.textContent = "답변을 준비하고 있어요…";
+
+      try {
+        const data = await postContents("/agent", contents);
+
+        // /agent가 문자열로 답변하는 기존 코드도 표시 가능
+        const answer = typeof data === "string" ? data : data["답변"];
+        const tools = Array.isArray(data?.["실행도구"]) ? data["실행도구"] : [];
+
+        $("answer").textContent = answer || "표시할 답변이 없어요.";
+        $("tools").textContent = tools.length
+          ? `실행 도구: ${tools.map((name) => toolLabels[name] || name).join(", ")}`
+          : "";
+
+        $("result").hidden = false;
+        status.textContent = "";
+      } catch (error) {
+        status.textContent = `${error.message}. FastAPI 터미널 로그를 확인해 주세요.`;
+      } finally {
+        button.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>
