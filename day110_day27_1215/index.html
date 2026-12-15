@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>대화를 기억하는 챗봇</title>
+
+  <style>
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      background: #f4f7f8;
+      color: #142637;
+      font-family: "Malgun Gothic", sans-serif;
+    }
+
+    main {
+      display: grid;
+      grid-template-columns: 240px minmax(0, 1fr) 300px;
+      gap: 16px;
+      max-width: 1240px;
+      height: 100vh;
+      margin: 0 auto;
+      padding: 20px;
+    }
+
+    section {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      padding: 16px;
+      background: white;
+      border: 1px solid #d6e1e4;
+      border-radius: 12px;
+    }
+
+    h1, h2 { margin: 0 0 12px; font-size: 18px; }
+
+    button {
+      padding: 9px 12px;
+      border: 1px solid #146e65;
+      border-radius: 8px;
+      background: #146e65;
+      color: white;
+      font: inherit;
+      cursor: pointer;
+    }
+
+    button.secondary { background: white; color: #146e65; }
+    button:disabled { opacity: 0.6; cursor: wait; }
+
+    #rooms { flex: 1; margin: 12px 0 0; padding: 0; overflow-y: auto; list-style: none; }
+    #rooms button { width: 100%; margin-bottom: 6px; text-align: left; }
+
+    textarea {
+      width: 100%;
+      margin-bottom: 8px;
+      padding: 10px;
+      border: 1px solid #a7bac3;
+      border-radius: 8px;
+      font: inherit;
+      resize: vertical;
+    }
+    #ingest-form { margin-top: 12px; padding-top: 16px; border-top: 1px solid #d6e1e4; }
+    #ingest-form button { width: 100%; margin-bottom: 6px; }
+    #ingest-status { margin: 0; color: #4b616c; }
+
+    .chat-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+    .chat-head h1 { margin: 0; }
+
+    #messages { flex: 1; overflow-y: auto; }
+
+    .message {
+      width: fit-content;
+      max-width: 80%;
+      margin: 0 0 10px;
+      padding: 10px 14px;
+      border-radius: 12px;
+      background: #edf2f3;
+      line-height: 1.6;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .message.user { margin-left: auto; background: #146e65; color: white; }
+
+    /* 빈 채팅방에 보이는 추천 질문 */
+    #suggestions h2 { margin: 12px 0 16px; font-size: 24px; }
+    #suggestions div { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+    #suggestions button {
+      padding: 18px;
+      border-color: #a7bac3;
+      background: white;
+      color: #142637;
+      font-size: 18px;
+      line-height: 1.5;
+      text-align: left;
+      word-break: keep-all;
+    }
+    #suggestions button:hover { border-color: #146e65; background: #edf5f4; }
+
+    #status { min-height: 1.5em; margin: 8px 0; color: #4b616c; }
+
+    #chat-form { display: flex; gap: 8px; }
+    #question {
+      flex: 1;
+      min-width: 0;
+      padding: 10px;
+      border: 1px solid #a7bac3;
+      border-radius: 8px;
+      font: inherit;
+    }
+
+    #log { flex: 1; overflow-y: auto; font-size: 13px; }
+    #log details { padding: 8px 0; border-bottom: 1px solid #d6e1e4; }
+    #log summary { cursor: pointer; overflow-wrap: anywhere; }
+    #log pre { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+    #log .fail { color: #b3261e; }
+
+    @media (max-width: 900px) {
+      main { grid-template-columns: 1fr; height: auto; }
+      #messages { min-height: 300px; max-height: 60vh; }
+      #rooms, #log { max-height: 200px; }
+    }
+  </style>
+</head>
+
+<body>
+  <main>
+    <section>
+      <h2>채팅방</h2>
+      <button id="new-room">새 채팅방</button>
+      <ul id="rooms"></ul>
+
+      <form id="ingest-form">
+        <h2>참고 자료 등록</h2>
+        <textarea id="document" aria-label="정책 원문" rows="5" required></textarea>
+        <button type="submit">임베딩하여 저장</button>
+        <button type="button" class="secondary" id="sample-document">예시 자료 넣기</button>
+        <p id="ingest-status" role="status"></p>
+      </form>
+    </section>
+
+    <section>
+      <div class="chat-head">
+        <h1 id="room-title"></h1>
+        <button class="secondary" id="delete-room">대화 삭제</button>
+      </div>
+      <div id="messages" aria-live="polite"></div>
+      <p id="status" role="status"></p>
+      <form id="chat-form">
+        <input id="question" aria-label="질문" placeholder="질문을 입력하세요" autocomplete="off" required>
+        <button type="submit">보내기</button>
+      </form>
+    </section>
+
+    <section>
+      <h2>API 요청 기록</h2>
+      <div id="log"></div>
+    </section>
+  </main>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+
+    // 채팅방 번호(thread_id) 목록은 브라우저에, 대화 내용은 서버 DB에 저장된다.
+    let rooms = JSON.parse(localStorage.getItem("rooms") || "[]");
+    let current = localStorage.getItem("currentRoom");
+
+    function saveRooms() {
+      localStorage.setItem("rooms", JSON.stringify(rooms));
+      localStorage.setItem("currentRoom", current);
+    }
+
+    // thread_id는 쿼리스트링, 질문은 body로 보낸다.
+    function callPointer(method, contents) {
+      return callApi(method, `/pointer?thread_id=${encodeURIComponent(current)}`, contents);
+    }
+
+    // 모든 API 호출은 여기를 지나간다.
+    async function callApi(method, url, contents) {
+      const options = { method };
+      if (contents !== undefined) {
+        options.headers = { "Content-Type": "application/json" };
+        options.body = JSON.stringify({ contents });
+      }
+
+      const start = performance.now();
+      const response = await fetch(url, options);
+      const text = await response.text();
+      const seconds = ((performance.now() - start) / 1000).toFixed(1);
+      addLog(method, url, options.body, response, text, seconds);
+
+      if (!response.ok) throw new Error(`요청 실패 (HTTP ${response.status})`);
+      return JSON.parse(text);
+    }
+
+    function addLog(method, url, body, response, text, seconds) {
+      let pretty = text;
+      try { pretty = JSON.stringify(JSON.parse(text), null, 2); } catch {}
+
+      const item = document.createElement("details");
+      const summary = document.createElement("summary");
+      const pre = document.createElement("pre");
+      summary.textContent = `${method} → ${response.status} (${seconds}초)`;
+      if (!response.ok) summary.className = "fail";
+      pre.textContent = `${url}\n\n[요청]\n${body || "(body 없음)"}\n\n[응답]\n${pretty}`;
+      item.append(summary, pre);
+      $("log").prepend(item);
+    }
+
+    function addMessage(role, text) {
+      $("suggestions")?.remove(); // 대화가 시작되면 추천 질문을 숨긴다.
+      const bubble = document.createElement("p");
+      bubble.className = `message ${role}`;
+      bubble.textContent = text;
+      $("messages").append(bubble);
+      $("messages").scrollTop = $("messages").scrollHeight;
+    }
+
+    // 추천 질문을 바꾸려면 이 목록을 수정하면 된다.
+    const suggestions = [
+      "4만원어치를 제주로 주문하면 배송비는 얼마야?",
+      "태그를 뗀 옷도 반품할 수 있어?",
+      "환불은 며칠이나 걸려?",
+      "재택근무는 일주일에 몇 번 할 수 있어?",
+      "연차는 며칠 전까지 신청해야 해?",
+      "노트북을 잃어버리면 어떻게 해야 해?",
+    ];
+
+    function showSuggestions() {
+      const box = document.createElement("div");
+      const title = document.createElement("h2");
+      const list = document.createElement("div");
+      box.id = "suggestions";
+      title.textContent = "무엇이 궁금하세요?";
+      list.append(...suggestions.map((text) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = text;
+        button.addEventListener("click", () => {
+          $("question").value = text;
+          $("chat-form").requestSubmit();
+        });
+        return button;
+      }));
+      box.append(title, list);
+      $("messages").append(box);
+    }
+
+    function drawRooms() {
+      $("rooms").replaceChildren(...rooms.map((room) => {
+        const li = document.createElement("li");
+        const button = document.createElement("button");
+        button.textContent = room.name;
+        button.className = room.id === current ? "" : "secondary";
+        button.addEventListener("click", () => openRoom(room.id));
+        li.append(button);
+        return li;
+      }));
+      $("room-title").textContent = rooms.find((room) => room.id === current).name;
+    }
+
+    // 요청 중에는 방 이동과 전송을 막아 답변이 다른 방에 표시되지 않게 한다.
+    function setBusy(busy, message = "") {
+      document.querySelectorAll("button").forEach((button) => { button.disabled = busy; });
+      $("status").textContent = message;
+    }
+
+    function showError(error) {
+      setBusy(false, `${error.message}. FastAPI 터미널 로그를 확인해 주세요.`);
+    }
+
+    // GET /pointer → 저장된 대화 불러오기
+    async function openRoom(id) {
+      current = id;
+      saveRooms();
+      drawRooms();
+      $("messages").replaceChildren();
+      setBusy(true, "대화를 불러오고 있어요…");
+      try {
+        const data = await callPointer("GET");
+        for (const message of data["대화목록"]) {
+          // 도구만 호출한 AI 메시지는 내용이 비어 있으므로 건너뛴다.
+          if (message["내용"]) addMessage(message["역할"], message["내용"]);
+        }
+        if (!data["대화목록"].length) showSuggestions();
+        setBusy(false);
+      } catch (error) {
+        showError(error);
+      }
+    }
+
+    function newRoom() {
+      const number = Number(localStorage.getItem("roomCount") || 0) + 1;
+      localStorage.setItem("roomCount", number);
+      const room = { id: crypto.randomUUID(), name: `채팅방 ${number}` };
+      rooms.unshift(room);
+      return openRoom(room.id);
+    }
+
+    // POST /pointer → 질문하고 답변 받기
+    $("chat-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const contents = $("question").value.trim();
+      if (!contents) return;
+
+      addMessage("user", contents);
+      $("question").value = "";
+      setBusy(true, "답변을 준비하고 있어요…");
+      try {
+        const data = await callPointer("POST", contents);
+        addMessage("ai", data["답변"]);
+        setBusy(false);
+      } catch (error) {
+        showError(error);
+      }
+      $("question").focus();
+    });
+
+    // DELETE /pointer → DB의 대화를 지우고 목록에서도 제거
+    $("delete-room").addEventListener("click", async () => {
+      if (!confirm("이 채팅방의 대화를 삭제할까요? 되돌릴 수 없어요.")) return;
+      setBusy(true, "삭제하고 있어요…");
+      try {
+        await callPointer("DELETE");
+        rooms = rooms.filter((room) => room.id !== current);
+        if (rooms.length) await openRoom(rooms[0].id);
+        else await newRoom();
+      } catch (error) {
+        showError(error);
+      }
+    });
+
+    // 등록할 예시 자료 (RAG chatbot 폴더와 같은 내용)
+    const sampleDocument =
+      "상품을 받은 날부터 7일 이내에 교환 또는 반품을 신청할 수 있습니다. " +
+      "신청할 때 고객센터에 주문번호와 신청 사유를 알려 주세요. " +
+      "단순 변심 반품의 반송비는 고객이 부담합니다. " +
+      "상품 불량이나 오배송의 반송비는 쇼핑몰이 부담합니다.";
+
+    $("sample-document").addEventListener("click", () => {
+      $("document").value = sampleDocument;
+    });
+
+    // POST /ingest → 원문을 청크로 나누고 임베딩해서 저장
+    $("ingest-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const contents = $("document").value.trim();
+      if (!contents) return;
+      setBusy(true);
+      $("ingest-status").textContent = "자료를 임베딩하고 있어요…";
+      try {
+        const data = await callApi("POST", "/ingest", contents);
+        $("ingest-status").textContent = `청크 ${data["저장건수"]}건을 저장했어요.`;
+      } catch (error) {
+        $("ingest-status").textContent = `${error.message}. FastAPI 터미널 로그를 확인해 주세요.`;
+      }
+      setBusy(false);
+    });
+
+    $("new-room").addEventListener("click", newRoom);
+
+    // 첫 화면: 마지막에 보던 방을 다시 연다.
+    if (rooms.some((room) => room.id === current)) openRoom(current);
+    else newRoom();
+  </script>
+</body>
+</html>
